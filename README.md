@@ -142,3 +142,13 @@ Suggested GitHub Description
 ----------------------------
 Interactive Python tool for building Sankey plots from prebiotic, probiotic,
 and synbiotic CKD study summary tables, with HTML and static image export.
+
+
+
+
+**Methods and implementation**
+----------------------------
+
+This repository generates Sankey diagrams from study-level tabular inputs using Python 3.10+ with pandas and plotly.graph_objects. Excel input is supported through openpyxl, and static image export is handled with kaleido. The script requires the columns Study, CKD, Intervention, Biochemical, and Microbiota, and it can optionally organize rows into the categories Prebiotic, Probiotic, and Synbiotic. Two layouts are supported: study_first (Study → CKD → Intervention → Biochemical → Microbiota) and grouped (Category → Study → CKD → Intervention → Biochemical → Microbiota).
+
+Nodes are defined categorically within each layer of the Sankey diagram. Study nodes are made unique on a per-row basis using internal row-specific identifiers, so repeated study labels do not collapse into a single node. In contrast, downstream nodes such as CKD stage, intervention, biochemical effect, and microbiota effect are shared whenever the same value appears across rows. Effect direction is taken directly from the input table rather than calculated from numeric values. For biochemical outcomes, the preferred labels are ↑, ↔, and N/A; for microbiota outcomes, the preferred labels are ↑ and N/A. Blank or missing entries are normalized to N/A. Studies with multiple outcomes should therefore be entered as multiple rows, with each row rendered as an independent flow path in the Sankey diagram rather than merged into a single aggregated study branch.
