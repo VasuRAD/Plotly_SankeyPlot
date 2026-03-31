@@ -1,8 +1,8 @@
 """Build Sankey plots for CKD intervention study summaries.
 
 This script merges three tabular inputs (prebiotic, probiotic, synbiotic),
-normalizes the expected columns, and writes an interactive Plotly Sankey plot
-as a standalone HTML file.
+normalizes the expected columns, and writes either an interactive HTML Sankey
+plot or a static image (PNG/SVG/PDF) using Plotly.
 
 Required columns in each input file:
     - Study
@@ -16,13 +16,26 @@ Supported input formats:
     - .tsv / .txt
     - .xlsx / .xls
 
-Example:
+Supported output formats:
+    - .html
+    - .png
+    - .svg
+    - .pdf
+
+Examples:
     python build_sankeyplots_newplot.py \
         --prebiotic data/prebiotic.csv \
         --probiotic data/probiotic.csv \
         --synbiotic data/synbiotic.csv \
         --layout grouped \
         --output outputs/sankey_grouped.html
+
+    python build_sankeyplots_newplot.py \
+        --prebiotic data/prebiotic.csv \
+        --probiotic data/probiotic.csv \
+        --synbiotic data/synbiotic.csv \
+        --layout grouped \
+        --output outputs/sankey_grouped.svg
 """
 
 from __future__ import annotations
@@ -37,6 +50,8 @@ import plotly.graph_objects as go
 
 # ---------- REQUIRED COLUMN NAMES ----------
 REQUIRED_COLUMNS = ["Study", "CKD", "Intervention", "Biochemical", "Microbiota"]
+SUPPORTED_INPUT_SUFFIXES = {".csv", ".tsv", ".txt", ".xlsx", ".xls"}
+SUPPORTED_OUTPUT_SUFFIXES = {".html", ".png", ".svg", ".pdf"}
 
 
 # ---------- ORDERING ----------
@@ -120,6 +135,7 @@ def fade_rgba(rgba: str, alpha: float) -> str:
     return f"rgba({parts[0].strip()},{parts[1].strip()},{parts[2].strip()},{alpha})"
 
 
+
 def normalize_text(x: object) -> str:
     """Convert empty or missing values to the standard placeholder."""
     if pd.isna(x):
@@ -130,20 +146,26 @@ def normalize_text(x: object) -> str:
     return s
 
 
-def read_category_csv(path: str | Path, category_name: str) -> pd.DataFrame:
+
+def read_category_table(path: str | Path, category_name: str) -> pd.DataFrame:
     """Read one category file and return a normalized dataframe."""
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"File not found: {path}")
 
-    if path.suffix.lower() == ".csv":
+    suffix = path.suffix.lower()
+    if suffix not in SUPPORTED_INPUT_SUFFIXES:
+        raise ValueError(
+            f"Unsupported input file type: {path.suffix}. "
+            f"Supported types are: {sorted(SUPPORTED_INPUT_SUFFIXES)}"
+        )
+
+    if suffix == ".csv":
         df = pd.read_csv(path)
-    elif path.suffix.lower() in [".tsv", ".txt"]:
+    elif suffix in {".tsv", ".txt"}:
         df = pd.read_csv(path, sep="\t")
-    elif path.suffix.lower() in [".xlsx", ".xls"]:
-        df = pd.read_excel(path)
     else:
-        raise ValueError(f"Unsupported file type: {path.suffix}")
+        df = pd.read_excel(path)
 
     missing = [c for c in REQUIRED_COLUMNS if c not in df.columns]
     if missing:
@@ -161,6 +183,7 @@ def read_category_csv(path: str | Path, category_name: str) -> pd.DataFrame:
     return out
 
 
+
 def build_combined_dataframe(
     prebiotic_file: str | Path,
     probiotic_file: str | Path,
@@ -168,13 +191,14 @@ def build_combined_dataframe(
 ) -> pd.DataFrame:
     """Load and combine all category files into a single dataframe."""
     dfs = [
-        read_category_csv(prebiotic_file, "Prebiotic"),
-        read_category_csv(probiotic_file, "Probiotic"),
-        read_category_csv(synbiotic_file, "Synbiotic"),
+        read_category_table(prebiotic_file, "Prebiotic"),
+        read_category_table(probiotic_file, "Probiotic"),
+        read_category_table(synbiotic_file, "Synbiotic"),
     ]
     df = pd.concat(dfs, ignore_index=True)
     df["study_id"] = [f"study_{i}" for i in range(len(df))]
     return df
+
 
 
 def ordered_unique(values: List[str], preferred_order: List[str]) -> List[str]:
@@ -184,6 +208,7 @@ def ordered_unique(values: List[str], preferred_order: List[str]) -> List[str]:
     leftovers = [v for v in values if v not in set(ordered)]
     leftovers = list(dict.fromkeys(leftovers))
     return ordered + leftovers
+
 
 
 def node_color(layer: str, value: str) -> str:
@@ -199,6 +224,7 @@ def node_color(layer: str, value: str) -> str:
     if layer == "Microbiota":
         return MICROBIOTA_COLORS.get(value, "rgba(220,220,220,0.95)")
     return "rgba(239,239,239,1.0)"
+
 
 
 def build_sankey(df: pd.DataFrame, layout: str) -> go.Figure:
@@ -301,7 +327,9 @@ def build_sankey(df: pd.DataFrame, layout: str) -> go.Figure:
         sources.append(node_index[int_key])
         targets.append(node_index[bio_key])
         values.append(1)
-        link_colors.append(fade_rgba(INTERVENTION_COLORS.get(row["Intervention"], "rgba(180,180,180,0.95)"), 0.35))
+        link_colors.append(
+            fade_rgba(INTERVENTION_COLORS.get(row["Intervention"], "rgba(180,180,180,0.95)"), 0.35)
+        )
 
         sources.append(node_index[bio_key])
         targets.append(node_index[mic_key])
@@ -346,14 +374,47 @@ def build_sankey(df: pd.DataFrame, layout: str) -> go.Figure:
         font=dict(size=11, family="Arial, sans-serif"),
         paper_bgcolor="white",
         plot_bgcolor="white",
+        margin=dict(l=40, r=40, t=80, b=40),
     )
     return fig
+
+
+
+def save_figure(fig: go.Figure, output_path: str | Path, scale: float = 2.0) -> Path:
+    """Save the figure based on the output file extension."""
+    output_path = Path(output_path)
+    if output_path.suffix == "":
+        output_path = output_path.with_suffix(".html")
+
+    suffix = output_path.suffix.lower()
+    if suffix not in SUPPORTED_OUTPUT_SUFFIXES:
+        raise ValueError(
+            f"Unsupported output file type: {output_path.suffix}. "
+            f"Supported types are: {sorted(SUPPORTED_OUTPUT_SUFFIXES)}"
+        )
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if suffix == ".html":
+        fig.write_html(str(output_path), include_plotlyjs="cdn")
+        return output_path
+
+    try:
+        fig.write_image(str(output_path), scale=scale)
+    except ValueError as exc:
+        raise RuntimeError(
+            "Static image export requires the 'kaleido' package. "
+            "Install it with: pip install kaleido"
+        ) from exc
+
+    return output_path
+
 
 
 def parse_args() -> argparse.Namespace:
     """Create and parse command-line arguments."""
     parser = argparse.ArgumentParser(
-        description="Build an interactive Sankey plot from prebiotic, probiotic, and synbiotic tables."
+        description="Build Sankey plots from prebiotic, probiotic, and synbiotic tables."
     )
     parser.add_argument("--prebiotic", required=True, help="Path to prebiotic CSV/TSV/XLSX")
     parser.add_argument("--probiotic", required=True, help="Path to probiotic CSV/TSV/XLSX")
@@ -367,8 +428,19 @@ def parse_args() -> argparse.Namespace:
             "grouped = Category→Study→CKD→Intervention→Biochemical→Microbiota"
         ),
     )
-    parser.add_argument("--output", default="sankey_output.html", help="Output HTML filename")
+    parser.add_argument(
+        "--output",
+        default="sankey_output.html",
+        help="Output file path. Supported extensions: .html, .png, .svg, .pdf",
+    )
+    parser.add_argument(
+        "--scale",
+        type=float,
+        default=2.0,
+        help="Scale factor for static image export (PNG/SVG/PDF). Default: 2.0",
+    )
     return parser.parse_args()
+
 
 
 def main() -> None:
@@ -382,8 +454,8 @@ def main() -> None:
     )
 
     fig = build_sankey(df, layout=args.layout)
-    fig.write_html(args.output, include_plotlyjs="cdn")
-    print(f"Saved: {args.output}")
+    saved_path = save_figure(fig, output_path=args.output, scale=args.scale)
+    print(f"Saved: {saved_path}")
 
 
 if __name__ == "__main__":
