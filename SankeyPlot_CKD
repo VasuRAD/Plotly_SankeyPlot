@@ -1,0 +1,390 @@
+"""Build Sankey plots for CKD intervention study summaries.
+
+This script merges three tabular inputs (prebiotic, probiotic, synbiotic),
+normalizes the expected columns, and writes an interactive Plotly Sankey plot
+as a standalone HTML file.
+
+Required columns in each input file:
+    - Study
+    - CKD
+    - Intervention
+    - Biochemical
+    - Microbiota
+
+Supported input formats:
+    - .csv
+    - .tsv / .txt
+    - .xlsx / .xls
+
+Example:
+    python build_sankeyplots_newplot.py \
+        --prebiotic data/prebiotic.csv \
+        --probiotic data/probiotic.csv \
+        --synbiotic data/synbiotic.csv \
+        --layout grouped \
+        --output outputs/sankey_grouped.html
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from typing import Dict, List
+
+import pandas as pd
+import plotly.graph_objects as go
+
+
+# ---------- REQUIRED COLUMN NAMES ----------
+REQUIRED_COLUMNS = ["Study", "CKD", "Intervention", "Biochemical", "Microbiota"]
+
+
+# ---------- ORDERING ----------
+CATEGORY_ORDER = ["Prebiotic", "Probiotic", "Synbiotic"]
+CKD_ORDER = ["2-5", "3", "3-4", "3-5", "4", "4-5", "5"]
+BIOCHEM_ORDER = ["↑", "↔", "N/A"]
+MICROBIOTA_ORDER = ["↑", "N/A"]
+
+INTERVENTION_ORDER = [
+    # Probiotics
+    "L", "L+B", "B", "O",
+    # Prebiotics
+    "AXOS", "lactulose", "FOS", "HAMRS2", "inulin", "Inulin / Pea hull", "inulin + FOS", "β-glucan",
+    # Synbiotics
+    "L + FOS", "L+B + FOS", "L+B + HRS", "L+B + inulin", "L+B + inulin/FOS", "L+B + inulin/FOS/GOS",
+]
+
+
+# ---------- COLORS ----------
+CATEGORY_COLORS = {
+    "Prebiotic": "rgba(102,194,165,0.95)",
+    "Probiotic": "rgba(215,48,39,0.95)",
+    "Synbiotic": "rgba(106,61,154,0.95)",
+}
+
+CKD_COLORS = {
+    "2-5": "rgba(26,152,80,0.95)",
+    "3": "rgba(116,173,209,0.95)",
+    "3-4": "rgba(69,117,180,0.95)",
+    "3-5": "rgba(152,78,163,0.95)",
+    "4": "rgba(253,174,97,0.95)",
+    "4-5": "rgba(252,141,89,0.95)",
+    "5": "rgba(215,48,39,0.95)",
+}
+
+BIOCHEM_COLORS = {
+    "↑": "rgba(77,175,74,0.95)",
+    "↔": "rgba(255,176,0,0.95)",
+    "N/A": "rgba(189,189,189,0.95)",
+}
+
+MICROBIOTA_COLORS = {
+    "↑": "rgba(55,126,184,0.95)",
+    "N/A": "rgba(189,189,189,0.95)",
+}
+
+INTERVENTION_COLORS = {
+    # Probiotics
+    "L+B": "rgba(215,48,39,0.95)",
+    "L": "rgba(247,129,191,0.95)",
+    "B": "rgba(69,117,180,0.95)",
+    "O": "rgba(253,174,97,0.95)",
+
+    # Prebiotics
+    "AXOS": "rgba(141,211,199,0.95)",
+    "lactulose": "rgba(128,177,211,0.95)",
+    "FOS": "rgba(179,222,105,0.95)",
+    "HAMRS2": "rgba(27,158,119,0.95)",
+    "inulin": "rgba(166,216,84,0.95)",
+    "Inulin / Pea hull": "rgba(102,194,165,0.95)",
+    "inulin + FOS": "rgba(204,235,197,0.95)",
+    "β-glucan": "rgba(178,223,138,0.95)",
+
+    # Synbiotics
+    "L + FOS": "rgba(201,148,199,0.95)",
+    "L+B + FOS": "rgba(148,103,189,0.95)",
+    "L+B + HRS": "rgba(188,189,220,0.95)",
+    "L+B + inulin": "rgba(106,61,154,0.95)",
+    "L+B + inulin/FOS": "rgba(128,125,186,0.95)",
+    "L+B + inulin/FOS/GOS": "rgba(142,99,199,0.95)",
+}
+
+
+def fade_rgba(rgba: str, alpha: float) -> str:
+    """Return the same RGB values with a new alpha channel."""
+    if not rgba.startswith("rgba("):
+        return rgba
+    parts = rgba.replace("rgba(", "").replace(")", "").split(",")
+    if len(parts) != 4:
+        return rgba
+    return f"rgba({parts[0].strip()},{parts[1].strip()},{parts[2].strip()},{alpha})"
+
+
+def normalize_text(x: object) -> str:
+    """Convert empty or missing values to the standard placeholder."""
+    if pd.isna(x):
+        return "N/A"
+    s = str(x).strip()
+    if s == "":
+        return "N/A"
+    return s
+
+
+def read_category_csv(path: str | Path, category_name: str) -> pd.DataFrame:
+    """Read one category file and return a normalized dataframe."""
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"File not found: {path}")
+
+    if path.suffix.lower() == ".csv":
+        df = pd.read_csv(path)
+    elif path.suffix.lower() in [".tsv", ".txt"]:
+        df = pd.read_csv(path, sep="\t")
+    elif path.suffix.lower() in [".xlsx", ".xls"]:
+        df = pd.read_excel(path)
+    else:
+        raise ValueError(f"Unsupported file type: {path.suffix}")
+
+    missing = [c for c in REQUIRED_COLUMNS if c not in df.columns]
+    if missing:
+        raise ValueError(
+            f"{path.name} is missing required columns: {missing}. "
+            f"Required columns are: {REQUIRED_COLUMNS}"
+        )
+
+    out = df[REQUIRED_COLUMNS].copy()
+    out["Category"] = category_name
+
+    for col in REQUIRED_COLUMNS:
+        out[col] = out[col].map(normalize_text)
+
+    return out
+
+
+def build_combined_dataframe(
+    prebiotic_file: str | Path,
+    probiotic_file: str | Path,
+    synbiotic_file: str | Path,
+) -> pd.DataFrame:
+    """Load and combine all category files into a single dataframe."""
+    dfs = [
+        read_category_csv(prebiotic_file, "Prebiotic"),
+        read_category_csv(probiotic_file, "Probiotic"),
+        read_category_csv(synbiotic_file, "Synbiotic"),
+    ]
+    df = pd.concat(dfs, ignore_index=True)
+    df["study_id"] = [f"study_{i}" for i in range(len(df))]
+    return df
+
+
+def ordered_unique(values: List[str], preferred_order: List[str]) -> List[str]:
+    """Keep preferred ordering first, then append other unique values."""
+    present = set(values)
+    ordered = [v for v in preferred_order if v in present]
+    leftovers = [v for v in values if v not in set(ordered)]
+    leftovers = list(dict.fromkeys(leftovers))
+    return ordered + leftovers
+
+
+def node_color(layer: str, value: str) -> str:
+    """Map each node to its configured display color."""
+    if layer == "Category":
+        return CATEGORY_COLORS.get(value, "rgba(220,220,220,0.95)")
+    if layer == "CKD":
+        return CKD_COLORS.get(value, "rgba(220,220,220,0.95)")
+    if layer == "Intervention":
+        return INTERVENTION_COLORS.get(value, "rgba(220,220,220,0.95)")
+    if layer == "Biochemical":
+        return BIOCHEM_COLORS.get(value, "rgba(220,220,220,0.95)")
+    if layer == "Microbiota":
+        return MICROBIOTA_COLORS.get(value, "rgba(220,220,220,0.95)")
+    return "rgba(239,239,239,1.0)"
+
+
+def build_sankey(df: pd.DataFrame, layout: str) -> go.Figure:
+    """Build a Sankey figure using the requested layout."""
+    if layout not in {"study_first", "grouped"}:
+        raise ValueError("layout must be 'study_first' or 'grouped'")
+
+    if layout == "study_first":
+        x_map = {
+            "Study": 0.00,
+            "CKD": 0.25,
+            "Intervention": 0.50,
+            "Biochemical": 0.75,
+            "Microbiota": 1.00,
+        }
+        title = "Study → CKD → Intervention → Biochemical → Microbiota"
+    else:
+        x_map = {
+            "Category": 0.00,
+            "Study": 0.20,
+            "CKD": 0.40,
+            "Intervention": 0.60,
+            "Biochemical": 0.80,
+            "Microbiota": 1.00,
+        }
+        title = "Category → Study → CKD → Intervention → Biochemical → Microbiota"
+
+    node_keys: List[str] = []
+    node_labels: List[str] = []
+    node_layers: List[str] = []
+
+    if layout == "grouped":
+        for cat in CATEGORY_ORDER:
+            if cat in set(df["Category"]):
+                node_keys.append(f"Category|||{cat}")
+                node_labels.append(cat)
+                node_layers.append("Category")
+
+    for _, row in df.iterrows():
+        node_keys.append(f"Study|||{row['study_id']}")
+        node_labels.append(row["Study"])
+        node_layers.append("Study")
+
+    ckd_values = ordered_unique(df["CKD"].tolist(), CKD_ORDER)
+    interv_values = ordered_unique(df["Intervention"].tolist(), INTERVENTION_ORDER)
+    biochem_values = ordered_unique(df["Biochemical"].tolist(), BIOCHEM_ORDER)
+    micro_values = ordered_unique(df["Microbiota"].tolist(), MICROBIOTA_ORDER)
+
+    for v in ckd_values:
+        node_keys.append(f"CKD|||{v}")
+        node_labels.append(v)
+        node_layers.append("CKD")
+
+    for v in interv_values:
+        node_keys.append(f"Intervention|||{v}")
+        node_labels.append(v)
+        node_layers.append("Intervention")
+
+    for v in biochem_values:
+        node_keys.append(f"Biochemical|||{v}")
+        node_labels.append(v)
+        node_layers.append("Biochemical")
+
+    for v in micro_values:
+        node_keys.append(f"Microbiota|||{v}")
+        node_labels.append(v)
+        node_layers.append("Microbiota")
+
+    node_index = {k: i for i, k in enumerate(node_keys)}
+
+    sources: List[int] = []
+    targets: List[int] = []
+    values: List[int] = []
+    link_colors: List[str] = []
+
+    for _, row in df.iterrows():
+        study_key = f"Study|||{row['study_id']}"
+        ckd_key = f"CKD|||{row['CKD']}"
+        int_key = f"Intervention|||{row['Intervention']}"
+        bio_key = f"Biochemical|||{row['Biochemical']}"
+        mic_key = f"Microbiota|||{row['Microbiota']}"
+
+        if layout == "grouped":
+            cat_key = f"Category|||{row['Category']}"
+            sources.append(node_index[cat_key])
+            targets.append(node_index[study_key])
+            values.append(1)
+            link_colors.append(fade_rgba(CATEGORY_COLORS[row["Category"]], 0.35))
+
+        sources.append(node_index[study_key])
+        targets.append(node_index[ckd_key])
+        values.append(1)
+        link_colors.append(fade_rgba(CKD_COLORS.get(row["CKD"], "rgba(180,180,180,0.95)"), 0.35))
+
+        sources.append(node_index[ckd_key])
+        targets.append(node_index[int_key])
+        values.append(1)
+        link_colors.append(fade_rgba(CKD_COLORS.get(row["CKD"], "rgba(180,180,180,0.95)"), 0.35))
+
+        sources.append(node_index[int_key])
+        targets.append(node_index[bio_key])
+        values.append(1)
+        link_colors.append(fade_rgba(INTERVENTION_COLORS.get(row["Intervention"], "rgba(180,180,180,0.95)"), 0.35))
+
+        sources.append(node_index[bio_key])
+        targets.append(node_index[mic_key])
+        values.append(1)
+        link_colors.append(fade_rgba(BIOCHEM_COLORS.get(row["Biochemical"], "rgba(180,180,180,0.95)"), 0.35))
+
+    node_x = [x_map[layer] for layer in node_layers]
+
+    node_y = [0.0] * len(node_labels)
+    layer_members: Dict[str, List[int]] = {}
+    for i, layer in enumerate(node_layers):
+        layer_members.setdefault(layer, []).append(i)
+    for _, idxs in layer_members.items():
+        for j, idx in enumerate(idxs):
+            node_y[idx] = (j + 0.5) / len(idxs)
+
+    fig = go.Figure(
+        go.Sankey(
+            arrangement="fixed",
+            node=dict(
+                label=node_labels,
+                x=node_x,
+                y=node_y,
+                pad=18,
+                thickness=18,
+                color=[node_color(layer, label) for layer, label in zip(node_layers, node_labels)],
+                line=dict(color="rgba(60,60,60,0.8)", width=0.6),
+            ),
+            link=dict(
+                source=sources,
+                target=targets,
+                value=values,
+                color=link_colors,
+            ),
+        )
+    )
+
+    fig.update_layout(
+        title=dict(text=title, x=0.5),
+        width=2400 if layout == "grouped" else 2200,
+        height=1300 if layout == "grouped" else 1200,
+        font=dict(size=11, family="Arial, sans-serif"),
+        paper_bgcolor="white",
+        plot_bgcolor="white",
+    )
+    return fig
+
+
+def parse_args() -> argparse.Namespace:
+    """Create and parse command-line arguments."""
+    parser = argparse.ArgumentParser(
+        description="Build an interactive Sankey plot from prebiotic, probiotic, and synbiotic tables."
+    )
+    parser.add_argument("--prebiotic", required=True, help="Path to prebiotic CSV/TSV/XLSX")
+    parser.add_argument("--probiotic", required=True, help="Path to probiotic CSV/TSV/XLSX")
+    parser.add_argument("--synbiotic", required=True, help="Path to synbiotic CSV/TSV/XLSX")
+    parser.add_argument(
+        "--layout",
+        choices=["study_first", "grouped"],
+        default="study_first",
+        help=(
+            "study_first = Study→CKD→Intervention→Biochemical→Microbiota; "
+            "grouped = Category→Study→CKD→Intervention→Biochemical→Microbiota"
+        ),
+    )
+    parser.add_argument("--output", default="sankey_output.html", help="Output HTML filename")
+    return parser.parse_args()
+
+
+def main() -> None:
+    """Entry point for CLI usage."""
+    args = parse_args()
+
+    df = build_combined_dataframe(
+        prebiotic_file=args.prebiotic,
+        probiotic_file=args.probiotic,
+        synbiotic_file=args.synbiotic,
+    )
+
+    fig = build_sankey(df, layout=args.layout)
+    fig.write_html(args.output, include_plotlyjs="cdn")
+    print(f"Saved: {args.output}")
+
+
+if __name__ == "__main__":
+    main()
